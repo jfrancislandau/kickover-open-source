@@ -1,0 +1,10 @@
+! Beam's own filters for the phone's browser, added to uBlock Origin's lists (see phone/build.gradle for what a
+! WebView can apply: whole hosts, and element hiding).
+!
+! Google's sponsored results.
+google.*###tads
+google.*###tadsb
+google.*###bottomads
+google.*##[data-text-ad]
+google.*##.commercial-unit-mobile-top
+google.*##.commercial-unit-mobile-bottom

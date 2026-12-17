@@ -1,0 +1,17 @@
+This copy of uBlock Origin was changed for Kickover by Francis Automations LLC.
+Last changed: 2026-12-16.
+
+What was changed (with the date of each change: CHANGES.md in Kickover's open-source package, linked from
+Kickover's "Open-source licenses" screen):
+
+- js/vapi-background.js: Kickover's settings (which filter lists to use) are read from beam/admin.json inside the
+  extension, in place of uBlock Origin's vAPI.adminStorage; requests held while the filter lists load go through
+  after 60 seconds at most (vAPI.Net.suspend).
+- js/start.js: on its first start, pages wait for the filter lists.
+- manifest.json: the version gets a fourth number, beamRevision from beam/admin.json.
+- Added: beam/admin.json (Kickover's settings) and this note.
+- Removed: the release's signature (META-INF/) and Peter Lowe's ad server list (assets/thirdparties/pgl.yoyo.org/).
+
+uBlock Origin: Copyright (C) 2014-present Raymond Hill and contributors, https://github.com/gorhill/uBlock.
+It is free software under the GNU General Public License version 3 or later (LICENSE.txt), and comes with no
+warranty. The uBlock Origin project does not make or endorse Kickover.

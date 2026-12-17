@@ -1,0 +1,24 @@
+{
+    "beamRevision": 8,
+    "toOverwrite": {
+        "filterLists": [
+            "user-filters",
+            "ublock-filters",
+            "ublock-badware",
+            "ublock-privacy",
+            "ublock-unbreak",
+            "ublock-quick-fixes",
+            "easylist",
+            "easyprivacy",
+            "adguard-generic",
+            "adguard-mobile",
+            "adguard-popup-overlays",
+            "adguard-mobile-app-banners",
+            "ublock-cookies-adguard",
+            "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/popupads.txt"
+        ],
+        "filters": [
+            "! Kickover's own filters: none yet. Changing them, or the lists above, needs a new beamRevision."
+        ]
+    }
+}

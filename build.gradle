@@ -1,0 +1,345 @@
+// Kickover's build steps for uBlock Origin and the phone's filter files. Everything between the "copied" lines
+// is copied word for word from Kickover's build (tv/build.gradle and phone/build.gradle at 63ab2797); the rest
+// points them at the files in this folder, with the store edition's settings.
+//
+//     gradle ublockStore phoneFiltersStore
+//
+// makes build/tv/ublock/ (= tv/ublock/) and build/phone/filters/ (= phone/filters/). "Beam" is Kickover's working
+// name. GNU General Public License version 3 or later (LICENSE.txt).
+
+// ---- copied from tv/build.gradle ----
+// uBlock Origin ships built in (assets/ublock/), unpacked from its signed release (ublock/ublock-origin.xpi) with
+// two changes:
+// - Android's Gecko has no managed storage, so ublock/adminStorage.js replaces uBO's reader of admin settings with
+//   one that reads ublock/admin.json (the app's filter lists and filters) from inside the extension;
+// - on its first start uBO lets pages load before its filter lists are; the app keeps them waiting, as on any start,
+//   and whenever uBO holds requests (start, list reloads) they go through after a minute if the load died.
+// The manifest version gets admin.json's beamRevision as a fourth part (uBO itself still sees its own version, from
+// version_name), so Gecko reloads it when either changes. A new uBO release: replace the .xpi; the build stops if
+// the code these changes replace is gone.
+// The store edition also leaves filter lists out (leaveOut): they are taken out of admin.json's lists, and the copies
+// uBO's release bundles of them are removed, so the app doesn't carry them at all. Comments in the changed code name
+// the app (appName), and a dated note of the changes (note) goes into the extension's top folder, with a line at the
+// top of each changed script pointing to it (GPL-3.0 section 5a).
+abstract class UblockAssets extends DefaultTask {
+    @InputFile
+    abstract RegularFileProperty getXpi()
+
+    @InputFile
+    abstract RegularFileProperty getAdmin()
+
+    @InputFile
+    abstract RegularFileProperty getAdminStorage()
+
+    /** Filter lists to leave out, by their id in uBO's assets/assets.json. */
+    @Input
+    abstract ListProperty<String> getLeaveOut()
+
+    /** The app's name, as the comments in the changed code give it. */
+    @Input
+    abstract Property<String> getAppName()
+
+    /** The note of what was changed and when, copied into the extension's top folder under its own name. */
+    @Optional
+    @InputFile
+    abstract RegularFileProperty getNote()
+
+    @OutputDirectory
+    abstract DirectoryProperty getOutputDir()
+
+    @javax.inject.Inject
+    abstract FileSystemOperations getFs()
+
+    @javax.inject.Inject
+    abstract ArchiveOperations getArchives()
+
+    @TaskAction
+    void run() {
+        def out = outputDir.get().dir('ublock').asFile
+        fs.delete { delete out }
+        fs.copy {
+            from archives.zipTree(xpi.get().asFile)
+            into out
+            exclude 'META-INF/**'
+        }
+        def vapi = new File(out, 'js/vapi-background.js')
+        def js = vapi.getText('UTF-8')
+        def start = js.indexOf('vAPI.adminStorage = (( ) => {')
+        def end = start < 0 ? -1 : js.indexOf('\n})();\n', start)
+        if (end < 0) throw new GradleException("uBlock Origin's vAPI.adminStorage changed shape: update ublock/adminStorage.js")
+        js = js.substring(0, start) + adminStorage.get().asFile.getText('UTF-8').trim() + js.substring(end + '\n})();'.length())
+        // uBO holds requests while it (re)loads its filter lists: at start and after list updates. A load that dies
+        // (out of memory on a 32-bit TV) would hold them for good, so every page would hang: a minute at most.
+        def suspend = '''    suspend() {
+        this.suspendDepth += 1;
+    }'''.replace('\r\n', '\n')
+        if (js.count(suspend) != 1) throw new GradleException("uBlock Origin's vAPI.Net.suspend changed: update tv/build.gradle")
+        js = js.replace(suspend, '''    suspend() {
+        this.suspendDepth += 1;
+        // @APP@: requests are held a minute at most; a list load that died lets them through.
+        clearTimeout(this.beamValve);
+        this.beamValve = setTimeout(( ) => {
+            if ( this.suspendDepth === 0 ) { return; }
+            console.warn('@APP@: requests held 60 s, letting them through');
+            this.unsuspend({ all: true });
+        }, 60000);
+    }'''.replace('\r\n', '\n').replace('@APP@', appName.get()))
+        def noteLine = note.present ? "// Changed for ${appName.get()}: see /${note.get().asFile.name}\n" : ''
+        vapi.setText(noteLine + js, 'UTF-8')
+
+        // start.js: pages wait for the filter lists on the first start too.
+        def startJs = new File(out, 'js/start.js')
+        def code = startJs.getText('UTF-8')
+        def patch = { String old, String replacement ->
+            // This file may be checked out with CRLF line ends; uBO's code has LF.
+            old = old.replace('\r\n', '\n')
+            replacement = replacement.replace('\r\n', '\n')
+            if (code.count(old) != 1) throw new GradleException("uBlock Origin's js/start.js changed where it is patched: update tv/build.gradle")
+            code = code.replace(old, replacement.replace('@APP@', appName.get()))
+        }
+        patch('''    // Special case: first installation
+    if ( lastVersionInt === 0 ) {
+        vAPI.net.unsuspend({ all: true, discard: true });
+        return;
+    }''', '''    // Special case: first installation (@APP@: pages wait for the filter lists, as on any start)
+    if ( lastVersionInt === 0 ) {
+        return;
+    }''')
+        startJs.setText(noteLine + code, 'UTF-8')
+        if (note.present) {
+            java.nio.file.Files.copy(note.get().asFile.toPath(), new File(out, note.get().asFile.name).toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+        }
+
+        def settings = new groovy.json.JsonSlurper().parse(admin.get().asFile)
+        if (!(settings.beamRevision instanceof Integer)) throw new GradleException('ublock/admin.json needs an integer beamRevision')
+        def manifestFile = new File(out, 'manifest.json')
+        def manifest = new groovy.json.JsonSlurper().parse(manifestFile)
+        manifest.version_name = manifest.version
+        manifest.version = manifest.version + '.' + settings.beamRevision
+        manifestFile.setText(groovy.json.JsonOutput.prettyPrint(groovy.json.JsonOutput.toJson(manifest)), 'UTF-8')
+        def beam = new File(out, 'beam')
+        beam.mkdirs()
+        def drop = leaveOut.get()
+        if (drop.isEmpty()) {
+            java.nio.file.Files.copy(admin.get().asFile.toPath(), new File(beam, 'admin.json').toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+            return
+        }
+        def registry = new groovy.json.JsonSlurper().parse(new File(out, 'assets/assets.json'), 'UTF-8')
+        for (String id : drop) {
+            def entry = registry[id]
+            if (entry == null) throw new GradleException("uBlock Origin has no filter list '$id' any more: update tv/build.gradle")
+            def urls = entry.contentURL instanceof List ? entry.contentURL : [entry.contentURL]
+            urls.findAll { it instanceof String && it.startsWith('assets/') }.each { String path ->
+                def file = new File(out, path)
+                file.delete()
+                // Its folder's README (uBO's note on where the list comes from) goes too, once no list is left there,
+                // and then the folders left empty.
+                def dir = file.parentFile
+                def rest = dir.listFiles()?.findAll { it.name != 'README.md' }
+                if (rest != null && rest.isEmpty()) dir.deleteDir()
+                for (dir = dir.parentFile; dir != new File(out, 'assets') && dir.list()?.length == 0; dir = dir.parentFile) dir.delete()
+            }
+        }
+        settings.toOverwrite.filterLists = settings.toOverwrite.filterLists.findAll { !drop.contains(it) }
+        new File(beam, 'admin.json').setText(groovy.json.JsonOutput.prettyPrint(groovy.json.JsonOutput.toJson(settings)) + '\n', 'UTF-8')
+    }
+}
+// ---- end of copy ----
+
+// ---- copied from phone/build.gradle ----
+// The phone's browser blocks with the filter lists Beam's uBlock Origin uses on the TV, read from its release
+// (ublock/ublock-origin.xpi) at build time, plus phone/filters.txt. uBlock itself can't run in a WebView; what a
+// WebView can apply is whole hosts (most of what ad networks and trackers are) and the lists' element hiding:
+// - assets/filters/network.txt: one rule a line, "<kind> <host>[ <domains>]", kinds:
+//   b block, 3 block when third-party, i block even where allowed, p block as a pop-up or redirect,
+//   d block on the pages of <domains>, a allow, A allow on <domains>, g no generic hiding, e no hiding;
+// - assets/filters/cosmetic.txt: "S <domains>\t<selector>" hide on those sites, "X <domains>\t<selector>" don't,
+//   "G\t<selector>" hide everywhere, "K <.class or #id>\t<selector>" hide everywhere once a page has that class or id.
+// <domains> is "a.com|~b.a.com|google.*" (filter syntax: ~ excludes, .* is any ending).
+abstract class PhoneFilters extends DefaultTask {
+    static final List<String> LISTS = [
+            'assets/thirdparties/easylist/easylist.txt',
+            'assets/thirdparties/easylist/easyprivacy.txt',
+            'assets/ublock/filters.min.txt',
+            'assets/ublock/badware.min.txt',
+            'assets/ublock/privacy.min.txt',
+            'assets/ublock/quick-fixes.min.txt',
+            'assets/ublock/unbreak.min.txt',
+    ]
+    /** Peter Lowe's ad server list (hosts file): house edition only, see peterLowe. */
+    static final String HOSTS = 'assets/thirdparties/pgl.yoyo.org/as/serverlist'
+    /** Options a host rule may carry and still mean "this host" (the rest narrow it in ways a WebView can't follow). */
+    static final Set<String> TYPES = ['script', 'image', 'stylesheet', 'css', 'xmlhttprequest', 'xhr', 'subdocument',
+                                      'frame', 'media', 'font', 'object', 'ping', 'websocket', 'other', 'beacon', 'all',
+                                      'doc', 'document'] as Set
+    static final java.util.regex.Pattern HOST_RULE = ~/^(@@)?\|\|([a-z0-9][a-z0-9.-]*\.[a-z0-9-]+)\^(?:\$(.*))?$/
+    static final java.util.regex.Pattern PROCEDURAL = ~/:(-abp-[a-z-]+|has-text|upward|xpath|matches-[a-z-]+|min-text-length|watch-attr|remove|remove-attr|remove-class|style|others|shadow|if|if-not|nth-ancestor|spath|contains)\(/
+    static final java.util.regex.Pattern KEY = ~/^([.#])([A-Za-z_][A-Za-z0-9_-]*)(?=$|[.#:\[\s>+~,])/
+
+    @InputFile
+    abstract RegularFileProperty getXpi()
+
+    @InputFile
+    abstract RegularFileProperty getExtra()
+
+    /** HaGeZi's pop-up ad hosts, as the TV's uBO uses them; the app also refreshes them itself (Filters.refresh). */
+    @InputFile
+    abstract RegularFileProperty getPopups()
+
+    /** Whether Peter Lowe's list goes in. Not in the store edition: its license forbids any use that makes money. */
+    @Input
+    abstract Property<Boolean> getPeterLowe()
+
+    @OutputDirectory
+    abstract DirectoryProperty getOutputDir()
+
+    @TaskAction
+    void run() {
+        def out = outputDir.get().dir('filters').asFile
+        out.deleteDir()
+        out.mkdirs()
+        def network = new LinkedHashSet<String>()
+        def bad = new HashSet<String>()
+        def cosmetic = new LinkedHashSet<String>()
+        def zip = new java.util.zip.ZipFile(xpi.get().asFile)
+        try {
+            for (String name : LISTS) {
+                def entry = zip.getEntry(name)
+                if (entry == null) throw new GradleException("uBlock Origin's release has no $name: update phone/build.gradle")
+                zip.getInputStream(entry).withReader('UTF-8') { r -> r.eachLine { read(it, network, bad, cosmetic) } }
+            }
+            def hosts = zip.getEntry(HOSTS)
+            if (hosts == null) throw new GradleException("uBlock Origin's release has no $HOSTS: update phone/build.gradle")
+            if (peterLowe.get()) zip.getInputStream(hosts).withReader('UTF-8') { r ->
+                r.eachLine { line ->
+                    def m = line =~ /^127\.0\.0\.1\s+([a-z0-9.-]+\.[a-z0-9-]+)\s*$/
+                    if (m.find()) network.add('b ' + m.group(1))
+                }
+            }
+        } finally {
+            zip.close()
+        }
+        extra.get().asFile.eachLine('UTF-8') { read(it, network, bad, cosmetic) }
+        int before = network.size()
+        popups.get().asFile.eachLine('UTF-8') { read(it, network, bad, cosmetic) }
+        if (network.size() - before < 10000) throw new GradleException("Too few hosts in ${popups.get().asFile}: is it HaGeZi's popupads list?")
+        network.removeAll(bad)
+        if (network.size() < 50000) throw new GradleException("Only ${network.size()} network rules from uBlock Origin's lists: check phone/build.gradle")
+        new File(out, 'network.txt').setText(network.join('\n') + '\n', 'UTF-8')
+        new File(out, 'cosmetic.txt').setText(cosmetic.join('\n') + '\n', 'UTF-8')
+    }
+
+    static void read(String raw, Set<String> network, Set<String> bad, Set<String> cosmetic) {
+        String line = raw.trim()
+        if (line.isEmpty() || line.startsWith('!') || line.startsWith('[')) return
+        int hash = line.indexOf('#')
+        if (hash >= 0) {
+            String domains = line.substring(0, hash)
+            String rest = line.substring(hash)
+            if (rest.startsWith('##') || rest.startsWith('#@#')) {
+                boolean except = rest.startsWith('#@#')
+                String sel = rest.substring(except ? 3 : 2).trim()
+                if (!selectorOk(sel) || domains.contains('/') || domains.contains('$')) return
+                String d = domains.split(',').collect { it.trim().toLowerCase() }.findAll { !it.isEmpty() }.join('|')
+                if (except) {
+                    if (!d.isEmpty()) cosmetic.add('X ' + d + '\t' + sel)
+                } else if (!d.isEmpty()) {
+                    // Only exclusions ("~a.com##x") is hiding everywhere but there: rare, left out.
+                    if (d.split('\\|').any { !it.startsWith('~') }) cosmetic.add('S ' + d + '\t' + sel)
+                } else {
+                    def k = KEY.matcher(sel)
+                    cosmetic.add(k.find() ? 'K ' + k.group(1) + k.group(2) + '\t' + sel : 'G\t' + sel)
+                }
+                return
+            }
+            if (rest ==~ /^#@?[?$%].*/ || rest.startsWith('##+js') || rest.startsWith('##^')) return
+        }
+        if (line.contains('$$') || line.contains('$@$')) return
+        def m = HOST_RULE.matcher(line)
+        if (!m.matches()) return
+        boolean allow = m.group(1) != null
+        String host = m.group(2)
+        List<String> opts = m.group(3) == null ? [] : m.group(3).split(',').collect { it.trim().toLowerCase() }
+        boolean badfilter = opts.remove('badfilter')
+        String domains = null
+        boolean thirdParty = false, important = false, popup = false, typed = false
+        boolean noGeneric = false, noHiding = false
+        for (String o : opts) {
+            if (o == 'third-party' || o == '3p') thirdParty = true
+            else if (o == 'important') important = true
+            else if (o == 'popup') popup = true
+            else if (o.startsWith('domain=') || o.startsWith('from=')) domains = o.substring(o.indexOf('=') + 1)
+            else if (TYPES.contains(o)) typed = true
+            else if (allow && (o == 'ghide' || o == 'generichide')) noGeneric = true
+            else if (allow && (o == 'ehide' || o == 'elemhide')) noHiding = true
+            else if (allow && (o == 'shide' || o == 'specifichide')) { /* leaves generic hiding on: nothing to change */ }
+            else return // first-party only, redirects, CSP, parameters, negated types...: not a whole-host rule
+        }
+        String rule
+        if (allow) {
+            if (noHiding) rule = 'e ' + host
+            else if (noGeneric) rule = 'g ' + host
+            else if (thirdParty) return
+            else rule = domains != null ? 'A ' + host + ' ' + domains : 'a ' + host
+        } else if (domains != null) {
+            if (domains.split('\\|').every { it.startsWith('~') }) {
+                if (thirdParty || popup) return
+                rule = 'b ' + host // everywhere but a few sites: blocked everywhere here (the exclusions are rare)
+            } else {
+                rule = 'd ' + host + ' ' + domains
+            }
+        } else if (popup && !typed) {
+            rule = 'p ' + host
+        } else if (important) {
+            rule = 'i ' + host
+        } else if (thirdParty) {
+            rule = '3 ' + host
+        } else {
+            rule = 'b ' + host
+        }
+        if (badfilter) bad.add(rule)
+        else network.add(rule)
+    }
+
+    /** A plain CSS selector, safe to put in a style sheet one rule at a time. */
+    static boolean selectorOk(String s) {
+        if (s.isEmpty() || s.contains('{') || s.contains('}') || s.startsWith('+js') || s.startsWith('^')) return false
+        if (PROCEDURAL.matcher(s).find()) return false
+        int brackets = 0, parens = 0
+        char quote = 0
+        for (char c : s.toCharArray()) {
+            if (quote != 0) {
+                if (c == quote) quote = 0
+                continue
+            }
+            if (c == '"' || c == "'") quote = c
+            else if (c == '[') brackets++
+            else if (c == ']') brackets--
+            else if (c == '(') parens++
+            else if (c == ')') parens--
+            if (brackets < 0 || parens < 0) return false
+        }
+        return quote == 0 && brackets == 0 && parens == 0
+    }
+}
+// ---- end of copy ----
+
+tasks.register('ublockStore', UblockAssets) {
+    xpi = file('upstream/ublock-origin-1.77.4.xpi')
+    admin = file('tv/kickover/admin.json')
+    adminStorage = file('tv/kickover/adminStorage.js')
+    leaveOut = ['plowe-0']
+    appName = 'Kickover'
+    note = file('tv/kickover/CHANGED-FOR-KICKOVER.txt')
+    outputDir = layout.buildDirectory.dir('tv')
+}
+
+tasks.register('phoneFiltersStore', PhoneFilters) {
+    xpi = file('upstream/ublock-origin-1.77.4.xpi')
+    extra = file('phone/kickover/filters.txt')
+    popups = file('phone/lists/hagezi-popupads.txt')
+    peterLowe = false
+    outputDir = layout.buildDirectory.dir('phone')
+}

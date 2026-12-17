@@ -1,0 +1,452 @@
+--- a/js/start.js
++++ b/js/start.js
+@@ -1,3 +1,4 @@
++// Changed for Kickover: see /CHANGED-FOR-KICKOVER.txt
+ /*******************************************************************************
+ 
+     uBlock Origin - a comprehensive, efficient content blocker
+@@ -136,9 +137,8 @@
+         versionUpdateTime: Date.now(),
+     });
+ 
+-    // Special case: first installation
++    // Special case: first installation (Kickover: pages wait for the filter lists, as on any start)
+     if ( lastVersionInt === 0 ) {
+-        vAPI.net.unsuspend({ all: true, discard: true });
+         return;
+     }
+ 
+--- a/js/vapi-background.js
++++ b/js/vapi-background.js
+@@ -1,3 +1,4 @@
++// Changed for Kickover: see /CHANGED-FOR-KICKOVER.txt
+ /*******************************************************************************
+ 
+     uBlock Origin - a comprehensive, efficient content blocker
+@@ -1358,6 +1359,13 @@
+     }
+     suspend() {
+         this.suspendDepth += 1;
++        // Kickover: requests are held a minute at most; a list load that died lets them through.
++        clearTimeout(this.beamValve);
++        this.beamValve = setTimeout(( ) => {
++            if ( this.suspendDepth === 0 ) { return; }
++            console.warn('Kickover: requests held 60 s, letting them through');
++            this.unsuspend({ all: true });
++        }, 60000);
+     }
+     unsuspend({ all = false, discard = false } = {}) {
+         if ( this.suspendDepth === 0 ) { return; }
+@@ -1448,57 +1456,42 @@
+ //   call on `storage.managed`. The side effect is that any changes to admin
+ //   settings will require an extra extension restart to take effect.
+ 
+-vAPI.adminStorage = (( ) => {
+-    if ( webext.storage.managed instanceof Object === false ) {
+-        return {
+-            get: function() {
+-                return Promise.resolve();
+-            },
+-        };
+-    }
+-    const cacheManagedStorage = async ( ) => {
+-        let store;
+-        try {
+-            store = await webext.storage.managed.get();
+-        } catch {
+-        }
+-        vAPI.storage.set({ cachedManagedStorage: store || {} });
+-    };
+-
+-    return {
+-        get: async function(key) {
+-            let bin;
+-            try {
+-                bin = await vAPI.storage.get('cachedManagedStorage') || {};
+-                if ( Object.keys(bin).length === 0 ) {
+-                    bin = await webext.storage.managed.get() || {};
+-                } else {
+-                    bin = bin.cachedManagedStorage;
+-                }
+-            } catch {
+-                bin = {};
+-            }
+-            cacheManagedStorage();
+-            if ( key === undefined || key === null ) {
+-                return bin;
+-            }
+-            if ( typeof key === 'string' && bin instanceof Object ) {
+-                return bin[key];
+-            }
+-            const out = {};
+-            if ( Array.isArray(key) ) {
+-                for ( const k of key ) {
+-                    if ( bin[k] === undefined ) { continue; }
+-                    out[k] = bin[k];
+-                }
+-                return out;
+-            }
+-            for ( const [ k, v ] of Object.entries(key) ) {
+-                out[k] = bin[k] !== undefined ? bin[k] : v;
+-            }
+-            return out;
+-        }
+-    };
++// Changed: Android's Gecko has no managed storage (no enterprise policies, no native manifests), so the app's admin
++// settings ship inside the extension as beam/admin.json, read once per launch. This replaces uBlock Origin's
++// vAPI.adminStorage in js/vapi-background.js; the build fails if that changes shape.
++vAPI.adminStorage = (( ) => {
++    let pending;
++    const load = ( ) => {
++        if ( pending === undefined ) {
++            pending = fetch(webext.runtime.getURL('/beam/admin.json'))
++                .then(response => response.json())
++                .catch(( ) => ({}));
++        }
++        return pending;
++    };
++    return {
++        get: async function(key) {
++            const bin = await load() || {};
++            if ( key === undefined || key === null ) {
++                return bin;
++            }
++            if ( typeof key === 'string' ) {
++                return bin[key];
++            }
++            const out = {};
++            if ( Array.isArray(key) ) {
++                for ( const k of key ) {
++                    if ( bin[k] === undefined ) { continue; }
++                    out[k] = bin[k];
++                }
++                return out;
++            }
++            for ( const [ k, v ] of Object.entries(key) ) {
++                out[k] = bin[k] !== undefined ? bin[k] : v;
++            }
++            return out;
++        }
++    };
+ })();
+ 
+ /******************************************************************************/
+--- a/manifest.json
++++ b/manifest.json
+@@ -1,134 +1,137 @@
+ {
+-  "author": "Raymond Hill & contributors",
+-  "background": {
+-    "page": "background.html"
+-  },
+-  "browser_action": {
+-    "browser_style": false,
+-    "default_area": "navbar",
+-    "default_icon": {
+-      "16": "img/icon_16.png",
+-      "32": "img/icon_32.png",
+-      "64": "img/icon_64.png"
++    "author": "Raymond Hill & contributors",
++    "background": {
++        "page": "background.html"
+     },
+-    "default_popup": "popup-fenix.html",
+-    "default_title": "uBlock Origin"
+-  },
+-  "browser_specific_settings": {
+-    "gecko": {
+-      "data_collection_permissions": {
+-        "required": [
+-          "none"
+-        ]
+-      },
+-      "id": "uBlock0@raymondhill.net",
+-      "strict_min_version": "115.0"
++    "browser_action": {
++        "browser_style": false,
++        "default_area": "navbar",
++        "default_icon": {
++            "16": "img/icon_16.png",
++            "32": "img/icon_32.png",
++            "64": "img/icon_64.png"
++        },
++        "default_popup": "popup-fenix.html",
++        "default_title": "uBlock Origin"
+     },
+-    "gecko_android": {
+-      "strict_min_version": "115.0"
+-    }
+-  },
+-  "commands": {
+-    "_execute_browser_action": {},
+-    "launch-element-picker": {
+-      "description": "__MSG_popupTipPicker__"
++    "browser_specific_settings": {
++        "gecko": {
++            "data_collection_permissions": {
++                "required": [
++                    "none"
++                ]
++            },
++            "id": "uBlock0@raymondhill.net",
++            "strict_min_version": "115.0"
++        },
++        "gecko_android": {
++            "strict_min_version": "115.0"
++        }
+     },
+-    "launch-element-zapper": {
+-      "description": "__MSG_popupTipZapper__"
++    "commands": {
++        "_execute_browser_action": {
++            
++        },
++        "launch-element-picker": {
++            "description": "__MSG_popupTipPicker__"
++        },
++        "launch-element-zapper": {
++            "description": "__MSG_popupTipZapper__"
++        },
++        "launch-logger": {
++            "description": "__MSG_popupTipLog__"
++        },
++        "open-dashboard": {
++            "description": "__MSG_popupTipDashboard__"
++        },
++        "relax-blocking-mode": {
++            "description": "__MSG_relaxBlockingMode__"
++        },
++        "toggle-cosmetic-filtering": {
++            "description": "__MSG_toggleCosmeticFiltering__"
++        },
++        "toggle-javascript": {
++            "description": "__MSG_toggleJavascript__"
++        }
+     },
+-    "launch-logger": {
+-      "description": "__MSG_popupTipLog__"
++    "content_scripts": [
++        {
++            "all_frames": true,
++            "js": [
++                "/js/vapi.js",
++                "/js/vapi-client.js",
++                "/js/contentscript.js"
++            ],
++            "match_about_blank": true,
++            "matches": [
++                "http://*/*",
++                "https://*/*",
++                "file://*/*"
++            ],
++            "run_at": "document_start"
++        },
++        {
++            "all_frames": false,
++            "js": [
++                "/js/scriptlets/subscriber.js"
++            ],
++            "matches": [
++                "https://easylist.to/*",
++                "https://*.fanboy.co.nz/*",
++                "https://filterlists.com/*",
++                "https://forums.lanik.us/*",
++                "https://github.com/*",
++                "https://*.github.io/*"
++            ],
++            "run_at": "document_idle"
++        },
++        {
++            "all_frames": false,
++            "js": [
++                "/js/scriptlets/updater.js"
++            ],
++            "matches": [
++                "https://github.com/uBlockOrigin/*",
++                "https://ublockorigin.github.io/*",
++                "https://*.reddit.com/r/uBlockOrigin/*"
++            ],
++            "run_at": "document_idle"
++        }
++    ],
++    "default_locale": "en",
++    "description": "__MSG_extShortDesc__",
++    "icons": {
++        "128": "img/ublock.svg",
++        "16": "img/ublock.svg",
++        "32": "img/ublock.svg",
++        "48": "img/ublock.svg",
++        "64": "img/ublock.svg",
++        "96": "img/ublock.svg"
+     },
+-    "open-dashboard": {
+-      "description": "__MSG_popupTipDashboard__"
++    "manifest_version": 2,
++    "name": "uBlock Origin",
++    "options_ui": {
++        "open_in_tab": true,
++        "page": "dashboard.html"
+     },
+-    "relax-blocking-mode": {
+-      "description": "__MSG_relaxBlockingMode__"
+-    },
+-    "toggle-cosmetic-filtering": {
+-      "description": "__MSG_toggleCosmeticFiltering__"
+-    },
+-    "toggle-javascript": {
+-      "description": "__MSG_toggleJavascript__"
+-    }
+-  },
+-  "content_scripts": [
+-    {
+-      "all_frames": true,
+-      "js": [
+-        "/js/vapi.js",
+-        "/js/vapi-client.js",
+-        "/js/contentscript.js"
+-      ],
+-      "match_about_blank": true,
+-      "matches": [
+-        "http://*/*",
+-        "https://*/*",
+-        "file://*/*"
+-      ],
+-      "run_at": "document_start"
+-    },
+-    {
+-      "all_frames": false,
+-      "js": [
+-        "/js/scriptlets/subscriber.js"
+-      ],
+-      "matches": [
+-        "https://easylist.to/*",
+-        "https://*.fanboy.co.nz/*",
+-        "https://filterlists.com/*",
+-        "https://forums.lanik.us/*",
+-        "https://github.com/*",
+-        "https://*.github.io/*"
+-      ],
+-      "run_at": "document_idle"
+-    },
+-    {
+-      "all_frames": false,
+-      "js": [
+-        "/js/scriptlets/updater.js"
+-      ],
+-      "matches": [
+-        "https://github.com/uBlockOrigin/*",
+-        "https://ublockorigin.github.io/*",
+-        "https://*.reddit.com/r/uBlockOrigin/*"
+-      ],
+-      "run_at": "document_idle"
+-    }
+-  ],
+-  "default_locale": "en",
+-  "description": "__MSG_extShortDesc__",
+-  "icons": {
+-    "128": "img/ublock.svg",
+-    "16": "img/ublock.svg",
+-    "32": "img/ublock.svg",
+-    "48": "img/ublock.svg",
+-    "64": "img/ublock.svg",
+-    "96": "img/ublock.svg"
+-  },
+-  "manifest_version": 2,
+-  "name": "uBlock Origin",
+-  "options_ui": {
+-    "open_in_tab": true,
+-    "page": "dashboard.html"
+-  },
+-  "permissions": [
+-    "alarms",
+-    "dns",
+-    "menus",
+-    "privacy",
+-    "publicSuffix",
+-    "storage",
+-    "tabs",
+-    "unlimitedStorage",
+-    "webNavigation",
+-    "webRequest",
+-    "webRequestBlocking",
+-    "<all_urls>"
+-  ],
+-  "short_name": "uBlock\u2080",
+-  "version": "1.77.4",
+-  "web_accessible_resources": [
+-    "/web_accessible_resources/*"
+-  ]
++    "permissions": [
++        "alarms",
++        "dns",
++        "menus",
++        "privacy",
++        "publicSuffix",
++        "storage",
++        "tabs",
++        "unlimitedStorage",
++        "webNavigation",
++        "webRequest",
++        "webRequestBlocking",
++        "<all_urls>"
++    ],
++    "short_name": "uBlock\u2080",
++    "version": "1.77.4.8",
++    "web_accessible_resources": [
++        "/web_accessible_resources/*"
++    ],
++    "version_name": "1.77.4"
+ }--- /dev/null
++++ b/CHANGED-FOR-KICKOVER.txt
+@@ -0,0 +1,17 @@
++This copy of uBlock Origin was changed for Kickover by Francis Automations LLC.
++Last changed: 2026-12-16.
++
++What was changed (with the date of each change: CHANGES.md in Kickover's open-source package, linked from
++Kickover's "Open-source licenses" screen):
++
++- js/vapi-background.js: Kickover's settings (which filter lists to use) are read from beam/admin.json inside the
++  extension, in place of uBlock Origin's vAPI.adminStorage; requests held while the filter lists load go through
++  after 60 seconds at most (vAPI.Net.suspend).
++- js/start.js: on its first start, pages wait for the filter lists.
++- manifest.json: the version gets a fourth number, beamRevision from beam/admin.json.
++- Added: beam/admin.json (Kickover's settings) and this note.
++- Removed: the release's signature (META-INF/) and Peter Lowe's ad server list (assets/thirdparties/pgl.yoyo.org/).
++
++uBlock Origin: Copyright (C) 2014-present Raymond Hill and contributors, https://github.com/gorhill/uBlock.
++It is free software under the GNU General Public License version 3 or later (LICENSE.txt), and comes with no
++warranty. The uBlock Origin project does not make or endorse Kickover.
+--- /dev/null
++++ b/beam/admin.json
+@@ -0,0 +1,24 @@
++{
++    "beamRevision": 8,
++    "toOverwrite": {
++        "filterLists": [
++            "user-filters",
++            "ublock-filters",
++            "ublock-badware",
++            "ublock-privacy",
++            "ublock-unbreak",
++            "ublock-quick-fixes",
++            "easylist",
++            "easyprivacy",
++            "adguard-generic",
++            "adguard-mobile",
++            "adguard-popup-overlays",
++            "adguard-mobile-app-banners",
++            "ublock-cookies-adguard",
++            "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/popupads.txt"
++        ],
++        "filters": [
++            "! Kickover's own filters: none yet. Changing them, or the lists above, needs a new beamRevision."
++        ]
++    }
++}
+Removed: META-INF/cose.manifest
+Removed: META-INF/cose.sig
+Removed: META-INF/manifest.mf
+Removed: META-INF/mozilla.rsa
+Removed: META-INF/mozilla.sf
+Removed: assets/thirdparties/pgl.yoyo.org/as/README.md
+Removed: assets/thirdparties/pgl.yoyo.org/as/serverlist
